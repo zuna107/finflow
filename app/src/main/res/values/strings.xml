@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">FinFlow</string>
+    <string name="widget_quick_actions_label">Aksi Cepat (4x2)</string>
+    <string name="widget_quick_actions_desc">Pintasan cepat Scan Struk, Voice Command (pop-up), dan Input Manual.</string>
+    <string name="widget_overview_label">Ringkasan &amp; Transaksi (4x4)</string>
+    <string name="widget_overview_desc">Menampilkan tanggal hari ini, saldo, dan 3 transaksi terbaru.</string>
+</resources>

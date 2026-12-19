@@ -1,0 +1,391 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following user-isolated
+    // data structures for FinFlow:
+    //
+    // 1. Collection: users
+    //    Document ID: {userId} (must match authenticated Firebase UID)
+    //    Fields:
+    //      - uid: string (required, immutable, must equal userId & request.auth.uid)
+    //      - email: string (required, valid email, 3..254 chars)
+    //      - display_name: string (required, 1..100 chars)
+    //      - photo_url: string | null (optional, valid http(s) URL <= 2048 chars or null)
+    //      - current_balance: number (required, finite in [-1e15, 1e15], supports negative)
+    //      - currency: string (required, ISO 4217 uppercase 3-letter code e.g. "IDR")
+    //
+    // 2. Subcollection: users/{userId}/wallets
+    //    Document ID: {walletId}
+    //    Fields:
+    //      - id: string (required, immutable, 1..128 chars)
+    //      - name: string (required, 1..60 chars)
+    //      - subtitle: string | null (optional, 0..120 chars or null)
+    //      - type: string (required, enum: "E_WALLET", "BANK", "CASH")
+    //      - balance: number (required, finite in [-1e15, 1e15], supports negative)
+    //      - color_hex: string (required, #RRGGBB or #AARRGGBB hex format)
+    //      - icon_name: string (required, 1..50 chars)
+    //      - is_default: bool (required)
+    //
+    // 3. Subcollection: users/{userId}/transactions
+    //    Document ID: {transactionId}
+    //    Fields:
+    //      - id: string (required, immutable, 1..128 chars)
+    //      - type: string (required, enum: "EXPENSE", "INCOME", "TRANSFER", "BON_RECORD")
+    //      - title: string (required, 1..120 chars)
+    //      - amount: number (required, positive finite in (0, 1e15])
+    //      - date: string (required, ISO yyyy-MM-dd)
+    //      - wallet_id: string | null (optional, 1..128 chars or null; required for TRANSFER)
+    //      - wallet_name: string | null (optional, 1..60 chars or null)
+    //      - destination_wallet_id: string | null (optional, 1..128 chars or null; required & != wallet_id for TRANSFER)
+    //      - destination_wallet_name: string | null (optional, 1..60 chars or null)
+    //      - category_id: string (required, 1..128 chars)
+    //      - category_name: string (required, 1..60 chars)
+    //      - category_icon: string (required, 1..50 chars)
+    //      - note: string | null (optional, 0..500 chars or null)
+    //      - source: string (required, enum: "MANUAL", "AI_RECEIPT", "VOICE_COMMAND")
+    //
+    // 4. Subcollection: users/{userId}/categories
+    //    Document ID: {categoryId}
+    //    Fields:
+    //      - id: string (required, immutable, 1..128 chars)
+    //      - name: string (required, 1..60 chars)
+    //      - type: string (required, enum: "EXPENSE", "INCOME", "DEBT")
+    //      - icon_name: string (required, 1..50 chars)
+    //      - color_hex: string (required, #RRGGBB or #AARRGGBB hex format)
+    //      - is_custom: bool (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the user-scoped resource path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns the existing document via its uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Verify uid field matches the authenticated user on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate all required fields exist in the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the resulting document contains only allowed schema fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Ensure specified immutable fields are unchanged on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a finite number (rejects NaN and +/-Infinity, allows negative)
+    function isFiniteNumber(val) {
+      return val is number &&
+             val >= -1000000000000000.0 &&
+             val <= 1000000000000000.0;
+    }
+
+    // Validate a strictly positive finite number (rejects <= 0, NaN, Infinity)
+    function isPositiveFiniteNumber(val) {
+      return val is number &&
+             val > 0 &&
+             val <= 1000000000000000.0;
+    }
+
+    // Validate email format and bounded length
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate http(s) URL format and bounded length
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // Validate ISO date format yyyy-MM-dd
+    function isValidIsoDate(dateStr) {
+      return dateStr is string &&
+             dateStr.size() == 10 &&
+             dateStr.matches("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$");
+    }
+
+    // Validate hex color token (#RRGGBB or #AARRGGBB)
+    function isValidHexColor(colorStr) {
+      return colorStr is string &&
+             colorStr.matches("^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$");
+    }
+
+    // Validate an optional or nullable string field with length bounds
+    function isOptionalStringOrNull(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    // Validate an optional or nullable URL field
+    function isOptionalUrlOrNull(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidUrl(data[field]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserProfile(data, userId) {
+      return hasRequiredFields([
+               'uid',
+               'email',
+               'display_name',
+               'current_balance',
+               'currency'
+             ]) &&
+             hasOnlyAllowedFields([
+               'uid',
+               'email',
+               'display_name',
+               'photo_url',
+               'current_balance',
+               'currency'
+             ]) &&
+             data.uid is string &&
+             data.uid == userId &&
+             data.uid == request.auth.uid &&
+             isValidEmail(data.email) &&
+             data.display_name is string &&
+             data.display_name.size() >= 1 &&
+             data.display_name.size() <= 100 &&
+             isOptionalUrlOrNull(data, 'photo_url') &&
+             isFiniteNumber(data.current_balance) &&
+             data.currency is string &&
+             data.currency.matches("^[A-Z]{3}$");
+    }
+
+    function isValidWallet(data) {
+      return hasRequiredFields([
+               'id',
+               'name',
+               'type',
+               'balance',
+               'color_hex',
+               'icon_name',
+               'is_default'
+             ]) &&
+             hasOnlyAllowedFields([
+               'id',
+               'name',
+               'subtitle',
+               'type',
+               'balance',
+               'color_hex',
+               'icon_name',
+               'is_default'
+             ]) &&
+             data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             isOptionalStringOrNull(data, 'subtitle', 0, 120) &&
+             data.type is string &&
+             data.type in ['E_WALLET', 'BANK', 'CASH'] &&
+             isFiniteNumber(data.balance) &&
+             isValidHexColor(data.color_hex) &&
+             data.icon_name is string &&
+             data.icon_name.size() >= 1 &&
+             data.icon_name.size() <= 50 &&
+             data.is_default is bool;
+    }
+
+    function isValidTransaction(data) {
+      return hasRequiredFields([
+               'id',
+               'type',
+               'title',
+               'amount',
+               'date',
+               'category_id',
+               'category_name',
+               'category_icon',
+               'source'
+             ]) &&
+             hasOnlyAllowedFields([
+               'id',
+               'type',
+               'title',
+               'amount',
+               'date',
+               'wallet_id',
+               'wallet_name',
+               'destination_wallet_id',
+               'destination_wallet_name',
+               'category_id',
+               'category_name',
+               'category_icon',
+               'note',
+               'source'
+             ]) &&
+             data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             data.type is string &&
+             data.type in ['EXPENSE', 'INCOME', 'TRANSFER', 'BON_RECORD'] &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             isPositiveFiniteNumber(data.amount) &&
+             isValidIsoDate(data.date) &&
+             isOptionalStringOrNull(data, 'wallet_id', 1, 128) &&
+             isOptionalStringOrNull(data, 'wallet_name', 1, 60) &&
+             isOptionalStringOrNull(data, 'destination_wallet_id', 1, 128) &&
+             isOptionalStringOrNull(data, 'destination_wallet_name', 1, 60) &&
+             data.category_id is string &&
+             data.category_id.size() >= 1 &&
+             data.category_id.size() <= 128 &&
+             data.category_name is string &&
+             data.category_name.size() >= 1 &&
+             data.category_name.size() <= 60 &&
+             data.category_icon is string &&
+             data.category_icon.size() >= 1 &&
+             data.category_icon.size() <= 50 &&
+             isOptionalStringOrNull(data, 'note', 0, 500) &&
+             data.source is string &&
+             data.source in ['MANUAL', 'AI_RECEIPT', 'VOICE_COMMAND'] &&
+             (data.type != 'TRANSFER' ||
+              ('wallet_id' in data &&
+               data.wallet_id is string &&
+               data.wallet_id.size() >= 1 &&
+               'destination_wallet_id' in data &&
+               data.destination_wallet_id is string &&
+               data.destination_wallet_id.size() >= 1 &&
+               data.wallet_id != data.destination_wallet_id));
+    }
+
+    function isValidCategory(data) {
+      return hasRequiredFields([
+               'id',
+               'name',
+               'type',
+               'icon_name',
+               'color_hex',
+               'is_custom'
+             ]) &&
+             hasOnlyAllowedFields([
+               'id',
+               'name',
+               'type',
+               'icon_name',
+               'color_hex',
+               'is_custom'
+             ]) &&
+             data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.type is string &&
+             data.type in ['EXPENSE', 'INCOME', 'DEBT'] &&
+             data.icon_name is string &&
+             data.icon_name.size() >= 1 &&
+             data.icon_name.size() <= 50 &&
+             isValidHexColor(data.color_hex) &&
+             data.is_custom is bool;
+    }
+
+    // ===============================================================
+    // User-Scoped Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // Strictly isolate profile PII and balance to the owning user
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       uidUnchanged() &&
+                       isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+                       isDocOwner() &&
+                       uidNotModified() &&
+                       areImmutableFieldsUnchanged(['uid']) &&
+                       isValidUserProfile(request.resource.data, userId);
+      // Prevent deleting root user document to avoid orphaned subcollections
+      allow delete: if false;
+
+      match /wallets/{walletId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidWallet(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['id']) &&
+                         isValidWallet(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /transactions/{transactionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidTransaction(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['id']) &&
+                         isValidTransaction(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidCategory(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         areImmutableFieldsUnchanged(['id']) &&
+                         isValidCategory(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // ===============================================================
+    // Default Deny Fallback
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
