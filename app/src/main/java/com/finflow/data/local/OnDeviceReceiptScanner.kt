@@ -97,7 +97,7 @@ class OnDeviceReceiptScanner(
             }
 
             val isGemma = isGemmaModelFile(modelFile.name)
-            val compactOcr = ReceiptTextHeuristics.compactOcrForLlm(fullOcrText, maxChars = 750)
+            val compactOcr = ReceiptTextHeuristics.compactOcrForLlm(fullOcrText, maxChars = 450)
             val prompt = buildReceiptPrompt(compactOcr, LocalDate.now().toString(), isGemma)
             val rawResponse = runLlmSessionWithTimeout(modelFile.absolutePath, prompt, timeoutMs = 45_000L)
             Log.i(TAG, "Offline scan total=${SystemClock.elapsedRealtime() - t0}ms, llmHit=${rawResponse != null}, raw=${rawResponse?.take(180)}")
@@ -135,10 +135,10 @@ class OnDeviceReceiptScanner(
     }
 
     private suspend fun runLlmSessionWithTimeout(modelPath: String, prompt: String, timeoutMs: Long): String? {
-        var activeSession: Session? = null
-        val result = withTimeoutOrNull(timeoutMs) {
-            inferenceMutex.withLock {
-                val engine = getOrCreateEngine(modelPath)
+        return inferenceMutex.withLock {
+            val engine = getOrCreateEngine(modelPath)
+            var activeSession: Session? = null
+            val result = withTimeoutOrNull(timeoutMs) {
                 val sessionConfig = SessionConfig(
                     samplerConfig = SamplerConfig(
                         topK = 1,
@@ -148,25 +148,35 @@ class OnDeviceReceiptScanner(
                 )
                 val session = engine.createSession(sessionConfig)
                 activeSession = session
+                val tInfer = SystemClock.elapsedRealtime()
+                var firstTokenLogged = false
+                var chunkCount = 0
+                val builder = StringBuilder("{")
+                val deferred = CompletableDeferred<String>()
                 try {
-                    val deferred = CompletableDeferred<String>()
-                    val builder = StringBuilder("{")
                     session.generateContentStream(
                         listOf(InputData.Text(prompt)),
                         object : ResponseCallback {
                             override fun onNext(response: String) {
+                                chunkCount++
+                                if (!firstTokenLogged) {
+                                    firstTokenLogged = true
+                                    Log.d(TAG, "LLM TTFT=${SystemClock.elapsedRealtime() - tInfer}ms")
+                                }
                                 builder.append(response)
                                 val acc = builder.toString().replaceFirst("{{", "{")
                                 extractBalancedJsonIfComplete(acc)?.let { deferred.complete(it) }
                             }
 
                             override fun onDone() {
+                                Log.d(TAG, "LLM done in ${SystemClock.elapsedRealtime() - tInfer}ms, chunks=$chunkCount, chars=${builder.length}")
                                 if (!deferred.isCompleted) {
                                     deferred.complete(builder.toString().replaceFirst("{{", "{"))
                                 }
                             }
 
                             override fun onError(throwable: Throwable) {
+                                Log.e(TAG, "LLM stream error after ${SystemClock.elapsedRealtime() - tInfer}ms", throwable)
                                 if (!deferred.isCompleted) deferred.completeExceptionally(throwable)
                             }
                         }
@@ -177,15 +187,20 @@ class OnDeviceReceiptScanner(
                         runCatching { session.cancelProcess() }
                     }
                 } finally {
+                    if (!firstTokenLogged) {
+                        Log.w(TAG, "LLM timeout/exit before first token (${SystemClock.elapsedRealtime() - tInfer}ms)")
+                    } else if (!deferred.isCompleted) {
+                        Log.w(TAG, "LLM partial before exit: chunks=$chunkCount, text=${builder.toString().take(120)}")
+                    }
                     runCatching { session.close() }
                     activeSession = null
                 }
             }
+            if (result == null) {
+                runCatching { activeSession?.cancelProcess() }
+            }
+            result
         }
-        if (result == null) {
-            runCatching { activeSession?.cancelProcess() }
-        }
-        return result
     }
 
     private fun extractBalancedJsonIfComplete(text: String): String? {
@@ -237,17 +252,35 @@ class OnDeviceReceiptScanner(
 
         val ctx = appContext ?: throw IllegalStateException("Context belum diinisialisasi")
         val tInit = SystemClock.elapsedRealtime()
-        val config = EngineConfig(
-            modelPath = modelPath,
-            backend = Backend.CPU(),
-            maxNumTokens = 1024,
-            cacheDir = ctx.cacheDir.absolutePath
-        )
-        val engine = Engine(config).apply { initialize() }
-        Log.d(TAG, "LiteRT-LM CPU init took ${SystemClock.elapsedRealtime() - tInit}ms")
+        val engine = initEngineWithBackendFallback(modelPath, ctx.cacheDir.absolutePath)
+        Log.d(TAG, "LiteRT-LM total init took ${SystemClock.elapsedRealtime() - tInit}ms")
         cachedEngine = engine
         cachedModelPath = modelPath
         return engine
+    }
+
+    private fun initEngineWithBackendFallback(modelPath: String, cacheDir: String): Engine {
+        val backends = listOf("GPU" to Backend.GPU(), "CPU" to Backend.CPU())
+        var lastError: Throwable? = null
+        for ((name, backend) in backends) {
+            val tBackend = SystemClock.elapsedRealtime()
+            val attempt = runCatching {
+                val config = EngineConfig(
+                    modelPath = modelPath,
+                    backend = backend,
+                    maxNumTokens = 512,
+                    cacheDir = cacheDir
+                )
+                Engine(config).apply { initialize() }
+            }
+            if (attempt.isSuccess) {
+                Log.d(TAG, "LiteRT-LM $name init succeeded in ${SystemClock.elapsedRealtime() - tBackend}ms")
+                return attempt.getOrThrow()
+            }
+            lastError = attempt.exceptionOrNull()
+            Log.w(TAG, "LiteRT-LM $name init failed (${SystemClock.elapsedRealtime() - tBackend}ms): ${lastError?.message}")
+        }
+        throw IllegalStateException("Gagal inisialisasi LiteRT-LM di GPU maupun CPU", lastError)
     }
 
     companion object {
@@ -263,13 +296,12 @@ class OnDeviceReceiptScanner(
             isGemma: Boolean = true
         ): String {
             val rules = """
-                Ekstrak teks bukti transaksi menjadi SATU JSON valid saja.
-                Aturan:
-                - merchant: nama toko, merchant, atau penerima/tujuan transfer.
-                - suggested_wallet: bank atau e-wallet pengirim/sumber dana (Bank BRI, Bank BCA, Bank Mandiri, Bank BNI, GoPay, DANA, OVO, ShopeePay, SeaBank, Cash) atau null jika tidak tertulis. Kata "Sumber Dana" bukan nama dompet.
-                - total_amount: nominal utama angka murni tanpa "Rp" atau titik.
-                - date: format YYYY-MM-DD (default $todayIso).
-                - category: satu dari Food, Transport, Shopping, Entertainment, Health, Education, Bills, Investment, Hutang, Bon, Others.
+                Ekstrak ke SATU JSON valid:
+                - merchant: nama toko/penerima.
+                - suggested_wallet: sumber dana (Bank BRI, Bank BCA, Bank Mandiri, Bank BNI, GoPay, DANA, OVO, ShopeePay, SeaBank, Cash) atau null. "Sumber Dana" bukan nama dompet.
+                - total_amount: angka grand total tanpa "Rp"/titik.
+                - date: YYYY-MM-DD (default $todayIso).
+                - category: Food, Transport, Shopping, Entertainment, Health, Education, Bills, Investment, Hutang, Bon, Others.
             """.trimIndent()
             return if (isGemma) {
                 "<start_of_turn>user\n$rules\n\n$ocrText<end_of_turn>\n<start_of_turn>model\n{"
