@@ -14,31 +14,39 @@ data class OcrLineBox(
 
 object ReceiptTextHeuristics {
 
-    private val numberRegex = Regex("""(?:rp|idr)?\s*(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?:[.,]00\b)?""", RegexOption.IGNORE_CASE)
-    private val refDigitsRegex = Regex("""(?<!\d)\d{8,}(?!\d)|(?i)\bID\s*(?:ID)?\d+\b""")
     private val dateLineRegex = Regex(""".*\b(\d{1,2}\s+[a-z]{3,9}\s+20\d{2}|\d{1,2}[/-]\d{1,2}[/-]20\d{2}|20\d{2}-\d{2}-\d{2})\b.*""", RegexOption.IGNORE_CASE)
     private val timePrefixRegex = Regex("""^\d{1,2}[:.]\d{2}.*""")
+    private val phoneRegex = Regex("""(?:\+62|08)\d[\d\s-]{6,}""")
+    private val receiptCodeRegex = Regex("""^[A-Z0-9]{4,}[-/][A-Z0-9]{5,}.*""", RegexOption.IGNORE_CASE)
+    private val hexTokenRegex = Regex("""^(?=.*\d)(?=.*[A-F])[A-F0-9]{8,}$|^\d{8,}$""", RegexOption.IGNORE_CASE)
 
-    private val priorityTotalKeywords = listOf(
-        "GRAND TOTAL", "TOTAL BAYAR", "TOTAL PEMBAYARAN", "TOTAL TAGIHAN",
-        "TOTAL BELANJA", "TOTAL TRANSAKSI", "NOMINAL TRANSFER", "JUMLAH TRANSFER",
-        "JUMLAH BAYAR", "TOTAL HARGA", "AMOUNT PAID", "TOTAL"
-    )
-    private val ignoredAmountKeywords = listOf(
-        "KEMBALI", "CHANGE", "TUNAI", "SALDO", "SUBTOTAL", "SUB TOTAL",
-        "PPN", "PAJAK", "DISKON", "HEMAT", "BIAYA ADMIN", "ADMIN FEE",
-        "NO. REF", "NO REF", "ID TRANSAKSI", "ID DANA", "QRIS ID", "NMID", "****"
-    )
     private val noiseHeaderLines = listOf(
         "PEMBAYARAN BERHASIL", "TRANSAKSI BERHASIL", "DETAIL TRANSAKSI", "BUKTI PEMBAYARAN",
-        "RECEIPT", "INVOICE", "BERHASIL", "SUKSES", "RINCIAN", "METODE PEMBAYARAN",
-        "QRIS", "KLIK TOMBOL", "LANJUTKAN", "IKLAN OLEH", "BUTUH BANTUAN", "TAMBAHKAN", "ID DANA", "NO. REF"
+        "PEMBAYARAN QRIS BERHASIL", "RECEIPT", "INVOICE", "BERHASIL", "SUKSES", "RINCIAN",
+        "METODE PEMBAYARAN", "QRIS", "KLIK TOMBOL", "LANJUTKAN", "IKLAN OLEH",
+        "BUTUH BANTUAN", "TAMBAHKAN", "ID DANA", "NO. REF"
     )
+
     private val nonMerchantLabelPrefixes = listOf(
         "sumber dana", "rekening sumber", "dari rekening", "jenis transaksi",
-        "nomor referensi", "no. referensi", "no referensi", "status", "waktu transaksi",
-        "tanggal transaksi", "catatan", "biaya admin", "bank rakyat indonesia", "brimo"
+        "nomor referensi", "no. referensi", "no referensi", "nomor ref", "no. ref",
+        "no ref", "kode ref", "ref", "rrn", "status", "waktu transaksi",
+        "tanggal transaksi", "date", "catatan", "biaya admin", "bank rakyat indonesia",
+        "brimo", "lokasi merchant", "merchant pan", "customer pan", "pengakuisisi",
+        "acquirer", "terminal id", "nmid", "dari", "tunai", "kembali", "bruto", "diskon",
+        "id pelanggan", "no. meter", "no. va", "virtual account", "order id",
+        "no. order", "no. pesanan", "no. struk", "no. bon", "kasir", "cashier",
+        "trace", "batch", "appr", "mid", "tid", "npwp", "selamat datang", "terima kasih", "thank you"
     )
+
+    private val recipientPrefixes = listOf(
+        "pembayaran ke", "dibayar ke", "bayar kepada", "bayar ke", "transfer ke",
+        "dikirim ke", "nama merchant", "merchant name", "penerima", "kepada",
+        "tujuan", "nama toko", "outlet", "merchant", "nama", "produk"
+    )
+    private val sendToRegex = Regex("""\bkirim\s+uang\s+(?:rp\.?\s*[\d.,]+\s+)?ke\s+([A-Za-z][A-Za-z0-9 .]{1,32})""", RegexOption.IGNORE_CASE)
+    private val keyboardNoiseWords = setOf("enter", "shift", "ctrl", "alt", "tab", "esc", "caps", "capslock", "backspace", "space")
+    private val watermarkDanaRegex = Regex("""^[\s,|.]*(?:o?dana[\s,|.]*)+da?n?a?[\s,|.]*$""", RegexOption.IGNORE_CASE)
 
     fun reconstructSpatialLines(lines: List<OcrLineBox>): String {
         if (lines.isEmpty()) return ""
@@ -66,9 +74,10 @@ object ReceiptTextHeuristics {
         val tail = lines.takeLast(4)
         val priorityLines = lines.filter { line ->
             val u = line.uppercase()
-            priorityTotalKeywords.any { u.contains(it) } ||
-                u.contains("PENERIMA") || u.contains("TUJUAN") || u.contains("KEPADA") ||
-                u.contains("SUMBER") || u.contains("METODE") || u.contains("NOMINAL") ||
+            ReceiptAmountParser.priorityTotalKeywords.any { u.contains(it) } ||
+                u.contains("PEMBAYARAN KE") || u.contains("PENERIMA") || u.contains("TUJUAN") ||
+                u.contains("KEPADA") || u.contains("SUMBER") || u.contains("METODE") ||
+                u.contains("NOMINAL") || u.contains("BRUTO") || u.contains("TUNAI") ||
                 u.contains("GOPAY") || u.contains("DANA") || u.contains("OVO") ||
                 u.contains("SHOPEEPAY") || u.contains("SEABANK") || u.contains("BCA") ||
                 u.contains("BRI") || u.contains("MANDIRI") || u.contains("LIVIN") ||
@@ -84,48 +93,7 @@ object ReceiptTextHeuristics {
         return sb.toString()
     }
 
-    fun extractGrandTotal(ocrText: String): Double? {
-        val lines = ocrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        for (keyword in priorityTotalKeywords) {
-            val matchedIdx = lines.indexOfLast { line ->
-                val upper = line.uppercase()
-                upper.contains(keyword) && !ignoredAmountKeywords.any { bad ->
-                    bad != keyword && upper.contains(bad) && !upper.contains("TOTAL BAYAR") && !upper.contains("GRAND TOTAL")
-                }
-            }
-            if (matchedIdx >= 0) {
-                extractNumbersFromLine(lines[matchedIdx]).maxOrNull()?.let { return it }
-                lines.getOrNull(matchedIdx + 1)?.takeIf { next ->
-                    val nu = next.uppercase()
-                    ignoredAmountKeywords.none { nu.contains(it) }
-                }?.let { next ->
-                    extractNumbersFromLine(next).maxOrNull()?.let { return it }
-                }
-            }
-        }
-        val nominalIdx = lines.indexOfFirst { line ->
-            val u = line.uppercase()
-            (u.contains("NOMINAL") || u.contains("HARGA")) && !u.contains("ADMIN")
-        }
-        if (nominalIdx >= 0) {
-            extractNumbersFromLine(lines[nominalIdx]).maxOrNull()?.let { return it }
-            lines.getOrNull(nominalIdx + 1)?.let { next ->
-                extractNumbersFromLine(next).maxOrNull()?.let { return it }
-            }
-        }
-        return lines
-            .filterNot { line -> ignoredAmountKeywords.any { line.uppercase().contains(it) } }
-            .flatMap { extractNumbersFromLine(it) }
-            .filter { it in 500.0..500_000_000.0 }
-            .maxOrNull()
-    }
-
-    private fun extractNumbersFromLine(line: String): List<Double> {
-        val sanitized = refDigitsRegex.replace(line, " ")
-        return numberRegex.findAll(sanitized).mapNotNull { match ->
-            match.groupValues[1].replace(".", "").replace(",", "").toDoubleOrNull()
-        }.filter { it >= 100.0 }.toList()
-    }
+    fun extractGrandTotal(ocrText: String): Double? = ReceiptAmountParser.extractGrandTotal(ocrText)
 
     fun detectWallet(ocrText: String): String? = ReceiptWalletMatcher.detectWallet(ocrText)
 
@@ -165,23 +133,33 @@ object ReceiptTextHeuristics {
         knownBrands.firstOrNull { brand -> ocrText.contains(brand, ignoreCase = true) }?.let { return it }
 
         val lines = ocrText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val recipientPrefixes = listOf("penerima", "kepada", "tujuan", "merchant", "nama toko", "outlet", "produk")
-        for (i in lines.indices) {
-            val line = lines[i]
-            val lower = line.lowercase()
-            if (recipientPrefixes.any { lower.contains(it) }) {
+        sendToRegex.find(ocrText)?.groupValues?.getOrNull(1)?.trim()?.trimEnd('-', ' ')?.takeIf {
+            isValidMerchantCandidate(it)
+        }?.let { return it }
+
+        for (prefix in recipientPrefixes) {
+            for (i in lines.indices) {
+                val line = lines[i]
+                val lower = line.lowercase()
+                if (isIgnoredMerchantLabel(lower)) continue
+                val matchesPrefix = if (prefix == "nama") {
+                    val label = lower.substringBefore("|").substringBefore(":").trim()
+                    label == "nama"
+                } else {
+                    lower.contains(prefix)
+                }
+                if (!matchesPrefix) continue
                 val inlineVal = when {
                     line.contains("|") -> line.substringAfter("|").trim()
                     line.contains(":") -> line.substringAfter(":").trim()
                     else -> ""
                 }
-                val candidate = cleanMerchantSegment(inlineVal.ifBlank { lines.getOrNull(i + 1)?.trim().orEmpty() })
-                if (candidate.length in 2..36 &&
-                    candidate.any { it.isLetter() } &&
-                    !dateLineRegex.matches(candidate) &&
-                    !isNoiseUiOrAdLine(candidate) &&
-                    recipientPrefixes.none { candidate.equals(it, ignoreCase = true) }
-                ) {
+                var candidate = cleanMerchantSegment(inlineVal.ifBlank { lines.getOrNull(i + 1)?.trim().orEmpty() })
+                if (isValidMerchantCandidate(candidate)) {
+                    val nextLine = lines.getOrNull(i + 1)?.trim().orEmpty()
+                    if (inlineVal.isNotBlank() && isMerchantContinuationLine(nextLine)) {
+                        candidate = "$candidate $nextLine".take(40)
+                    }
                     return candidate
                 }
             }
@@ -189,14 +167,42 @@ object ReceiptTextHeuristics {
         val firstMeaningful = lines.firstOrNull { line ->
             val lower = line.lowercase()
             !isNoiseUiOrAdLine(line) &&
+                !isIgnoredMerchantLabel(lower) &&
+                !isKeyboardOrWatermarkNoise(line) &&
                 !dateLineRegex.matches(line) &&
                 !timePrefixRegex.matches(line) &&
+                !phoneRegex.containsMatchIn(line) &&
+                !receiptCodeRegex.matches(line.substringBefore("|").trim()) &&
+                !hexTokenRegex.matches(line.replace(" ", "")) &&
                 !line.uppercase().startsWith("TOTAL") &&
                 !line.uppercase().startsWith("METODE") &&
-                nonMerchantLabelPrefixes.none { lower.startsWith(it) } &&
                 line.count { it.isLetter() } >= 3
         }
         return firstMeaningful?.substringBefore("|")?.trim()?.take(36) ?: "Transaksi Digital"
+    }
+
+    private fun isIgnoredMerchantLabel(lowerLine: String): Boolean {
+        val label = lowerLine.substringBefore("|").substringBefore(":").trim()
+        return nonMerchantLabelPrefixes.any { prefix ->
+            label == prefix || label.startsWith("$prefix ") || label.startsWith("$prefix.")
+        }
+    }
+
+    private fun isValidMerchantCandidate(candidate: String): Boolean =
+        candidate.length in 2..40 &&
+            candidate.any { it.isLetter() } &&
+            !dateLineRegex.matches(candidate) &&
+            !isNoiseUiOrAdLine(candidate) &&
+            !hexTokenRegex.matches(candidate.replace(" ", "")) &&
+            recipientPrefixes.none { candidate.equals(it, ignoreCase = true) }
+
+    private fun isMerchantContinuationLine(nextLine: String): Boolean {
+        if (nextLine.isBlank() || nextLine.contains("|") || nextLine.contains(":")) return false
+        if (nextLine.length !in 2..20) return false
+        val lower = nextLine.lowercase()
+        if (isIgnoredMerchantLabel(lower) || isNoiseUiOrAdLine(nextLine) || dateLineRegex.matches(nextLine)) return false
+        if (nextLine.any { it.isDigit() } || nextLine.startsWith("Rp", ignoreCase = true)) return false
+        return nextLine.all { it.isLetter() || it.isWhitespace() || it == '.' || it == '-' }
     }
 
     private fun cleanMerchantSegment(raw: String): String {
@@ -211,6 +217,12 @@ object ReceiptTextHeuristics {
     fun buildCleanNote(merchant: String, wallet: String?): String =
         if (!wallet.isNullOrBlank()) "Pembayaran $merchant via $wallet" else "Transaksi $merchant"
 
+    private fun isKeyboardOrWatermarkNoise(line: String): Boolean {
+        val lower = line.trim().lowercase()
+        if (lower in keyboardNoiseWords) return true
+        return watermarkDanaRegex.matches(line)
+    }
+
     private fun isNoiseUiOrAdLine(line: String): Boolean {
         val upper = line.uppercase()
         if (timePrefixRegex.matches(line) && line.length <= 14) return true
@@ -219,12 +231,13 @@ object ReceiptTextHeuristics {
 
     fun isLikelyReceiptText(ocrText: String): Boolean {
         val lower = ocrText.lowercase()
-        val hasDigits = extractGrandTotal(ocrText) != null
+        if (extractGrandTotal(ocrText) != null || ReceiptAmountParser.hasCurrencyAmount(ocrText)) return true
         val financialKeywords = listOf(
-            "rp", "idr", "total", "bayar", "pembayaran", "transfer", "berhasil",
-            "qris", "nominal", "struk", "invoice", "harga", "qty", "subtotal", "tunai", "kasir"
+            "rp", "idr", "total", "bruto", "diskon", "kembali", "bayar", "pembayaran",
+            "transfer", "berhasil", "qris", "nominal", "struk", "invoice", "harga",
+            "qty", "pcs", "bks", "btl", "subtotal", "tunai", "cash", "kasir", "date"
         )
-        return hasDigits || financialKeywords.count { lower.contains(it) } >= 2
+        return financialKeywords.count { lower.contains(it) } >= 2
     }
 
     fun reconcileLlmResult(
@@ -251,12 +264,17 @@ object ReceiptTextHeuristics {
                 raw_note = cleanNote
             )
         }
-        val finalAmount = if (llmResult.total_amount >= 100.0) llmResult.total_amount else ocrTotal
+        val finalAmount = when {
+            llmResult.total_amount < 100.0 -> ocrTotal
+            ocrTotal >= 100.0 && !ReceiptAmountParser.isAmountGroundedInOcr(llmResult.total_amount, ocrText) -> ocrTotal
+            else -> llmResult.total_amount
+        }
         val llmMerchantInvalid = llmResult.merchant.isBlank() ||
             llmResult.merchant.equals("Nama Toko", true) ||
             llmResult.merchant.equals("Transaksi Umum", true) ||
             llmResult.merchant.equals("Tujuan", true) ||
             llmResult.merchant.equals("Penerima", true) ||
+            isIgnoredMerchantLabel(llmResult.merchant.lowercase()) ||
             dateLineRegex.matches(llmResult.merchant)
         val finalMerchant = cleanMerchantSegment(if (llmMerchantInvalid) ocrMerchant else llmResult.merchant)
         val rawLlmWallet = llmResult.suggested_wallet

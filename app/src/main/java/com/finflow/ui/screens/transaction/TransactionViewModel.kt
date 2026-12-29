@@ -168,33 +168,42 @@ class TransactionViewModel(
 
     fun simulateOrScanReceipt(bitmapOrNull: Bitmap?, onNavigateToReview: () -> Unit) {
         _showMediaSheet.value = false
+        if (bitmapOrNull == null) return
         viewModelScope.launch {
             _scanUiState.value = ScanUiState.Scanning
-            if (bitmapOrNull != null) {
-                val jpegBytes = withContext(Dispatchers.IO) {
-                    val scaled = BitmapUtils.downscaleBitmap(bitmapOrNull)
-                    try {
-                        BitmapUtils.compressToJpegBytes(scaled)
-                    } finally {
-                        if (scaled !== bitmapOrNull) scaled.recycle()
-                    }
+            val isOffline = RepositoryModule.aiSettingsStore.currentMode.value ==
+                com.finflow.data.local.AiEngineMode.ON_DEVICE_OFFLINE
+            val jpegBytes = withContext(Dispatchers.IO) {
+                val maxDim = if (isOffline) 1600 else BitmapUtils.DEFAULT_MAX_DIMENSION_PX
+                val quality = if (isOffline) 95 else BitmapUtils.DEFAULT_JPEG_QUALITY
+                val scaled = BitmapUtils.downscaleBitmap(bitmapOrNull, maxDimension = maxDim)
+                try {
+                    BitmapUtils.compressToJpegBytes(scaled, quality = quality)
+                } finally {
+                    if (scaled !== bitmapOrNull) scaled.recycle()
                 }
-                scanReceiptUseCase(jpegBytes).onSuccess { extracted ->
-                    _scanUiState.value = ScanUiState.Idle
-                    if (!extracted.is_receipt) {
-                        _reviewForm.value = ReviewFormState(mode = ReviewMode.CREATE, source = TransactionSource.MANUAL, errorMessage = "Gambar bukan merupakan struk pembayaran.")
-                    } else {
-                        applyExtractedReceiptToForm(extracted)
-                    }
-                    onNavigateToReview()
-                }.onFailure { err ->
-                    _scanUiState.value = ScanUiState.Idle
-                    _reviewForm.value = ReviewFormState(mode = ReviewMode.CREATE, source = TransactionSource.MANUAL, errorMessage = "Gagal memindai struk dengan AI: ${err.localizedMessage ?: "Terjadi kesalahan"}. Silakan isi manual.")
-                    onNavigateToReview()
-                }
-            } else {
+            }
+            scanReceiptUseCase(jpegBytes).onSuccess { extracted ->
                 _scanUiState.value = ScanUiState.Idle
-                _reviewForm.value = ReviewFormState(mode = ReviewMode.CREATE, source = TransactionSource.MANUAL, errorMessage = "Tidak ada gambar yang dipilih.")
+                if (!extracted.is_receipt) {
+                    val reason = extracted.raw_note?.takeIf { it.isNotBlank() }
+                        ?: "Gambar bukan merupakan struk pembayaran."
+                    _reviewForm.value = ReviewFormState(
+                        mode = ReviewMode.CREATE,
+                        source = TransactionSource.MANUAL,
+                        errorMessage = reason
+                    )
+                } else {
+                    applyExtractedReceiptToForm(extracted)
+                }
+                onNavigateToReview()
+            }.onFailure { err ->
+                _scanUiState.value = ScanUiState.Idle
+                _reviewForm.value = ReviewFormState(
+                    mode = ReviewMode.CREATE,
+                    source = TransactionSource.MANUAL,
+                    errorMessage = "Gagal memindai struk dengan AI: ${err.localizedMessage ?: "Terjadi kesalahan"}. Silakan isi manual."
+                )
                 onNavigateToReview()
             }
         }

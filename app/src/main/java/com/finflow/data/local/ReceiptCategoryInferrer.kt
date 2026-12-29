@@ -12,27 +12,31 @@ internal object ReceiptCategoryInferrer {
         ),
         CategoryRule(
             "Bills",
-            Regex("""\b(by\.u|telkomsel|indosat|xl|axis|smartfren|kuota|paket\s+data|pln|token|listrik|pdam|pulsa|indihome|wifi|tagihan|bpjs)\b""")
+            Regex("""\b(by\.u|telkomsel|indosat|xl|axis|smartfren|kuota|paket\s+data|pln|token|listrik|pdam|pulsa|indihome|biznet|myrepublic|firstmedia|wifi|tagihan|bpjs|asuransi|cicilan|angsuran|pajak|samsat|pbb|iuran)\b""")
+        ),
+        CategoryRule(
+            "Education",
+            Regex("""\b(spp|ukt|kursus|gramedia|sekolah|kuliah|kampus|tuition|seminar|les|buku)\b""")
         ),
         CategoryRule(
             "Shopping",
-            Regex("""\b(indomaret|alfamart|alfamidi|shopee|tokopedia|lazada|mart|belanja|store|swalayan|supermarket|minimarket|toko|retail|outlet|pos)\b""")
+            Regex("""\b(indomaret|alfamart|alfamidi|superindo|hypermart|transmart|lottemart|familymart|lawson|shopee|tokopedia|lazada|blibli|uniqlo|mr\s*diy|sociolla|mart|belanja|store|swalayan|supermarket|minimarket|toko|retail|outlet|pos)\b""")
         ),
         CategoryRule(
             "Transport",
-            Regex("""\b(pertamina|shell|bensin|bbm|gojek|grab|goride|gocar|parkir|tol|tiket|kereta)\b""")
+            Regex("""\b(pertamina|spbu|shell|bensin|bbm|pertamax|pertalite|solar|gojek|grab|maxim|indrive|bluebird|goride|gocar|parkir|tol|e-?toll|flazz|brizzi|tapcash|tiket|kereta|kai|whoosh|transjakarta|mrt|lrt|bandara)\b""")
         ),
         CategoryRule(
             "Health",
-            Regex("""\b(apotek|kimia\s+farma|klinik|rumah\s+sakit|dokter|obat|halodoc)\b""")
+            Regex("""\b(apotek|kimia\s+farma|k-?24|klinik|rumah\s+sakit|dokter|obat|halodoc|vitamin)\b""")
         ),
         CategoryRule(
             "Food",
-            Regex("""\b(kopi|coffee|resto|restoran|warung|makan|nasi|soto|sate|ayam|bakso|mie|somay|martabak|roti|cafe|mixue|kfc|hokben|mcdonald|goreng|minuman)\b""")
+            Regex("""\b(kopi|coffee|kafe|cafe|resto|restoran|warung|warteg|kantin|padang|makan|nasi|soto|sate|ayam|geprek|bakso|bakmi|mie|seblak|somay|martabak|roti|bakery|sushi|ramen|pizza|burger|mixue|chatime|janji\s+jiwa|kfc|hokben|mcdonald|starbucks|goreng|minuman|boba|matcha)\b""")
         ),
         CategoryRule(
             "Entertainment",
-            Regex("""\b(bioskop|xxi|cgv|netflix|spotify|steam|game)\b""")
+            Regex("""\b(bioskop|xxi|cgv|netflix|spotify|steam|game|playstation|youtube\s+premium)\b""")
         )
     )
 

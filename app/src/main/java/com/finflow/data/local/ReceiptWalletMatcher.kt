@@ -13,7 +13,8 @@ internal object ReceiptWalletMatcher {
     )
 
     private val destinationLinePrefixes = listOf(
-        "penerima", "kepada", "tujuan", "kirim ke", "transfer ke", "produk", "top up", "topup"
+        "penerima", "kepada", "tujuan", "kirim ke", "transfer ke", "pembayaran ke",
+        "dibayar ke", "bayar ke", "pengakuisisi", "acquirer", "produk", "top up", "topup"
     )
 
     private data class WalletPattern(val walletName: String, val regex: Regex)
@@ -28,7 +29,11 @@ internal object ReceiptWalletMatcher {
         WalletPattern("GoPay", Regex("""\b(gopay|go-pay)\b""", RegexOption.IGNORE_CASE)),
         WalletPattern("ShopeePay", Regex("""\b(shopeepay|spay)\b""", RegexOption.IGNORE_CASE)),
         WalletPattern("OVO", Regex("""\bovo\b""", RegexOption.IGNORE_CASE)),
-        WalletPattern("SeaBank", Regex("""\bseabank\b""", RegexOption.IGNORE_CASE))
+        WalletPattern("SeaBank", Regex("""\bseabank\b""", RegexOption.IGNORE_CASE)),
+        WalletPattern("LinkAja", Regex("""\blinkaja\b""", RegexOption.IGNORE_CASE)),
+        WalletPattern("Bank Jago", Regex("""\b(bank\s+jago|jago)\b""", RegexOption.IGNORE_CASE)),
+        WalletPattern("Bank BSI", Regex("""\b(bank\s+syariah\s+indonesia|bank\s+bsi|bsi\s+mobile)\b""", RegexOption.IGNORE_CASE)),
+        WalletPattern("CIMB Niaga", Regex("""\b(cimb\s+niaga|octo\s+mobile)\b""", RegexOption.IGNORE_CASE))
     )
 
     private val generalWalletPatterns = listOf(
@@ -36,6 +41,7 @@ internal object ReceiptWalletMatcher {
         WalletPattern("Bank BCA", Regex("""\bbca\b""", RegexOption.IGNORE_CASE)),
         WalletPattern("Bank Mandiri", Regex("""\bmandiri\b""", RegexOption.IGNORE_CASE)),
         WalletPattern("Bank BNI", Regex("""\bbni\b""", RegexOption.IGNORE_CASE)),
+        WalletPattern("Bank BSI", Regex("""\bbsi\b""", RegexOption.IGNORE_CASE)),
         WalletPattern("DANA", Regex("""\bdana\b""", RegexOption.IGNORE_CASE)),
         WalletPattern("Cash", Regex("""\b(tunai|cash)\b""", RegexOption.IGNORE_CASE))
     )
@@ -73,6 +79,10 @@ internal object ReceiptWalletMatcher {
             "shopeepay" -> listOf("shopeepay", "spay")
             "ovo" -> listOf("ovo")
             "seabank" -> listOf("seabank")
+            "linkaja" -> listOf("linkaja")
+            "bank jago", "jago" -> listOf("jago", "bank jago")
+            "bank bsi", "bsi" -> listOf("bsi", "bank syariah indonesia")
+            "cimb niaga", "cimb" -> listOf("cimb", "octo mobile")
             "cash", "tunai" -> listOf("cash", "tunai")
             else -> listOf(wallet.lowercase())
         }

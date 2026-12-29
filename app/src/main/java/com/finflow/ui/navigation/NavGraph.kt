@@ -1,9 +1,6 @@
 package com.finflow.ui.navigation
 
 import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -39,7 +36,6 @@ import com.finflow.ui.screens.debt.DebtViewModel
 import com.finflow.ui.screens.report.ReportViewModel
 import com.finflow.ui.screens.transaction.TransactionViewModel
 import com.finflow.ui.screens.wallet.WalletViewModel
-import com.finflow.utils.BitmapUtils
 import com.finflow.widget.FinFlowWidgetUpdater
 
 private val TAB_ROUTES = setOf(
@@ -143,18 +139,15 @@ fun FinFlowNavGraph(
         onConsumeWidgetIntent()
     }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        val bmp = BitmapUtils.uriToBitmap(context, uri)
-        transactionViewModel.simulateOrScanReceipt(bmp) { navigateTo(Screen.ReviewTransaction.route) }
-    }
-
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { bmp ->
-        transactionViewModel.simulateOrScanReceipt(bmp) { navigateTo(Screen.ReviewTransaction.route) }
-    }
+    val mediaLaunchers = rememberReceiptMediaLaunchers(
+        context = context,
+        onBitmapPicked = { bmp ->
+            transactionViewModel.simulateOrScanReceipt(bmp) { navigateTo(Screen.ReviewTransaction.route) }
+        },
+        onCancelled = {
+            transactionViewModel.closeMediaSourceSheet()
+        }
+    )
 
     val launchGoogleSignIn = rememberGoogleSignInLauncher(
         context = context,
@@ -228,15 +221,9 @@ fun FinFlowNavGraph(
                 backStackSize = backStack.size,
                 onPopBack = ::popBack,
                 onStartVoiceRecognition = launchVoiceRecognizer,
-                onPhotoLibraryClick = {
-                    runCatching { photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                        .onFailure { transactionViewModel.simulateOrScanReceipt(null) { navigateTo(Screen.ReviewTransaction.route) } }
-                },
-                onTakePhotoClick = {
-                    runCatching { takePictureLauncher.launch(null) }
-                        .onFailure { transactionViewModel.simulateOrScanReceipt(null) { navigateTo(Screen.ReviewTransaction.route) } }
-                },
-                onChooseFileClick = { transactionViewModel.simulateOrScanReceipt(null) { navigateTo(Screen.ReviewTransaction.route) } },
+                onPhotoLibraryClick = mediaLaunchers.launchPhotoLibrary,
+                onTakePhotoClick = mediaLaunchers.launchTakePhoto,
+                onChooseFileClick = mediaLaunchers.launchChooseFile,
                 onManualEntryClick = { transactionViewModel.openManualEntryReview { navigateTo(Screen.ReviewTransaction.route) } },
                 onVoiceReviewClick = { transactionViewModel.proceedFromVoicePopupToReview { navigateTo(Screen.ReviewTransaction.route) } }
             )
